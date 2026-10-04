@@ -2,14 +2,11 @@
 from __future__ import annotations
 
 import json
-import logging
 import secrets
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-
-LOGGER = logging.getLogger("ubuntu-esp32-camera.db")
 
 try:
     import mysql.connector
@@ -22,13 +19,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS recognition_session (id VARCHAR(96) PRIMARY KEY, machine_id INT NOT NULL, folder_name VARCHAR(160) NOT NULL UNIQUE, final_class VARCHAR(128), final_class_id INT, final_confidence DOUBLE, image_count INT DEFAULT 0, started_at DATETIME(6) NOT NULL, completed_at DATETIME(6), processing_ms DOUBLE, vote_result_json JSON, status VARCHAR(32) NOT NULL, created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS recognition_image (id BIGINT PRIMARY KEY AUTO_INCREMENT, session_id VARCHAR(96) NOT NULL, camera_index INT NOT NULL, position VARCHAR(64) NOT NULL, attempt_no INT NOT NULL, image_kind VARCHAR(32) NOT NULL, image_path TEXT, object_count INT NOT NULL, recognized TINYINT(1) NOT NULL, created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL, INDEX(session_id)) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS recognition_object (id BIGINT PRIMARY KEY AUTO_INCREMENT, image_id BIGINT NOT NULL, class_id INT NOT NULL, class_name VARCHAR(128) NOT NULL, confidence DOUBLE NOT NULL, bbox_x1 DOUBLE NOT NULL, bbox_y1 DOUBLE NOT NULL, bbox_x2 DOUBLE NOT NULL, bbox_y2 DOUBLE NOT NULL, created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL, INDEX(image_id)) ENGINE=InnoDB;
-CREATE TABLE IF NOT EXISTS bin_calibration (machine_id INT NOT NULL, class_id INT NOT NULL, class_name VARCHAR(64) NOT NULL, empty_distance_cm DOUBLE NOT NULL, full_distance_cm DOUBLE NOT NULL, updated_at DATETIME(6) NOT NULL, PRIMARY KEY(machine_id,class_id)) ENGINE=InnoDB;
-CREATE TABLE IF NOT EXISTS bin_capacity_reading (id BIGINT PRIMARY KEY AUTO_INCREMENT, machine_id INT NOT NULL, class_id INT NOT NULL, class_name VARCHAR(64) NOT NULL, distance_cm DOUBLE NULL, fill_percent DOUBLE NULL, status VARCHAR(32) NOT NULL, recorded_at DATETIME(6) NOT NULL, INDEX(machine_id,class_id,recorded_at)) ENGINE=InnoDB;
-CREATE TABLE IF NOT EXISTS bin_state_event (id BIGINT PRIMARY KEY AUTO_INCREMENT, machine_id INT NOT NULL, class_id INT NOT NULL, class_name VARCHAR(64) NOT NULL, state VARCHAR(16) NOT NULL, started_at DATETIME(6) NOT NULL, ended_at DATETIME(6) NULL, start_distance_cm DOUBLE NULL, start_fill_percent DOUBLE NULL, INDEX(machine_id,class_id,ended_at), INDEX(started_at)) ENGINE=InnoDB;
 """
-
-_DEFAULT_DB = object()
-
 
 class MySQLRecorder:
     def __init__(self, config):
@@ -39,13 +30,8 @@ class MySQLRecorder:
             raise RuntimeError("mysql-connector-python is required when SAVE_DATABASE is enabled")
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="mysql-recorder")
         self._pending: list[Future] = []
-    def connect(self, database=_DEFAULT_DB):
-        kwargs = dict(host=config_value(self.config, 'DB_HOST'), port=config_value(self.config, 'DB_PORT'), user=config_value(self.config, 'DB_USER'), password=config_value(self.config, 'DB_PASSWORD'), connection_timeout=10)
-        # database=None connects to the server only (needed before CREATE DATABASE).
-        name = config_value(self.config, 'DB_NAME') if database is _DEFAULT_DB else database
-        if name:
-            kwargs['database'] = name
-        return mysql.connect(**kwargs)
+    def connect(self, database=None):
+        return mysql.connect(host=config_value(self.config, 'DB_HOST'), port=config_value(self.config, 'DB_PORT'), user=config_value(self.config, 'DB_USER'), password=config_value(self.config, 'DB_PASSWORD'), database=database or config_value(self.config, 'DB_NAME'))
 
     def initialize(self):
         if not self.enabled: return
@@ -106,18 +92,8 @@ class MySQLRecorder:
 
     def flush(self):
         pending, self._pending = self._pending, []
-        errors = []
         for future in pending:
-            try:
-                future.result()
-            except Exception as exc:  # keep draining so every error is reported once
-                errors.append(exc)
-        if errors:
-            raise RuntimeError(f"{len(errors)} database write(s) failed; first error: {errors[0]}")
-
-    def close(self):
-        self._executor.shutdown(wait=True)
-
+            future.result()
     def complete(self, session_id, summary, started_at=None, status='completed'):
         if not self.enabled:
             return
@@ -134,42 +110,6 @@ class MySQLRecorder:
         )
         db.commit()
         db.close()
-
-
-    def record_bin_capacity(self, snapshot):
-        """Commit all four measurements together, using their common UTC receipt time."""
-        if not self.enabled:
-            return
-        try:
-            now = datetime.utcnow()
-            db = self.connect()
-            cur = db.cursor()
-            for reading in snapshot.bins:
-                cur.execute(
-                    "INSERT INTO bin_capacity_reading (machine_id, class_id, class_name, distance_cm, fill_percent, status, recorded_at) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                    (self.config.MACHINE_ID, reading.class_id, reading.class_name, reading.distance_cm, reading.fill_percent, reading.status, now)
-                )
-            db.commit()
-            db.close()
-        except Exception:
-            LOGGER.exception("Failed to record bin capacity snapshot")
-
-    def update_bin_calibration(self, class_id, class_name, empty_cm, full_cm):
-        """Update or insert bin calibration parameters."""
-        if not self.enabled:
-            return
-        try:
-            now = datetime.utcnow()
-            db = self.connect()
-            cur = db.cursor()
-            cur.execute(
-                "INSERT INTO bin_calibration (machine_id, class_id, class_name, empty_distance_cm, full_distance_cm, updated_at) VALUES (%s, %s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE empty_distance_cm=%s, full_distance_cm=%s, updated_at=%s",
-                (self.config.MACHINE_ID, class_id, class_name, empty_cm, full_cm, now, empty_cm, full_cm, now)
-            )
-            db.commit()
-            db.close()
-        except Exception:
-            LOGGER.exception("Failed to update bin calibration")
 
 
 def config_value(config, name):

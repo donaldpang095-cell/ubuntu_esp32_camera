@@ -14,17 +14,17 @@ TRIGGER_ID_FORMAT = "%Y%m%d_%H%M%S_%f"
 
 # Persistence controls.
 SAVE_FILES = True
-SAVE_DATABASE = True
+SAVE_DATABASE = False
 MACHINE_ID = 1
-DB_HOST = "localhost"
+DB_HOST = "127.0.0.1"
 DB_PORT = 3306
 DB_USER = "root"
-DB_PASSWORD = "password"
+DB_PASSWORD = ""
 DB_NAME = "yolo_recognition"
 
 
-# ESP32 USB serial device on Jetson.
-SERIAL_PORT = "/dev/ttyUSB0"
+# Set explicitly for the Jetson Nano GPIO UART connected to ESP32.
+SERIAL_PORT = "/dev/ttyTHS1"
 SERIAL_BAUDRATE = 115200
 SERIAL_READY_INTERVAL_SECONDS = 0.5
 SERIAL_DISABLED = False
@@ -90,19 +90,3 @@ ANNOTATION_COLOR = (32, 211, 145)
 ANNOTATION_THICKNESS = 3
 ANNOTATION_FONT_SCALE = 0.75
 ANNOTATION_TEXT_THICKNESS = 2
-
-# Bin capacity (four HC-SR04 sensors -> four bins). Values seed the bin_calibration
-# table on first run; afterwards edit them in the dashboard admin. CALIBRATE THESE:
-# empty = sensor-to-contents distance with an empty bin, full = distance when full.
-BIN_CLASS_NAMES = ("Metal", "Other", "Paper", "Plastic")
-BIN_EMPTY_DISTANCE_CM = (50.0, 50.0, 50.0, 50.0)
-BIN_FULL_DISTANCE_CM = (10.0, 10.0, 10.0, 10.0)
-BIN_EMPTY_PERCENT = 5.0        # fill <= this  -> bin counted as empty
-BIN_EMPTY_EXIT_PERCENT = 10.0  # fill >  this  -> no longer empty (hysteresis)
-BIN_FULL_PERCENT = 90.0        # fill >= this  -> bin counted as full
-BIN_FULL_EXIT_PERCENT = 85.0   # fill <  this  -> no longer full (hysteresis)
-BIN_STATE_CONFIRM_COUNT = 3    # consecutive readings required to change state
-BIN_RECORD_INTERVAL_SECONDS = 30  # history sampling period (state events are always exact)
-
-# ESP32 固件配置 (必须与固件中的值一致)
-RECOGNITION_TIMEOUT_MS = 300000  # 300 秒超时后默认投入 Other

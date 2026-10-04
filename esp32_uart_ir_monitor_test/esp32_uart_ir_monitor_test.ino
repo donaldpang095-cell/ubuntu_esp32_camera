@@ -1,108 +1,89 @@
-/* Minimal numeric link test; no camera, JSON, motor or servo control.
- * ESP32 -> Nano: ASCII '1' + newline on stable IR entry.
- * Nano -> ESP32: ASCII '2' only (0x32), no newline required.
- * Run serial_numeric_test.py instead of esp32_dual_camera_capture.py.
- * IR=GPIO34; optional MOSFET inspection LED=GPIO5; UART0 RX=3 TX=1.
+/*
+ * ESP32 + Sharp 2Y0A21 IR Distance Sensor
+ * 接線說明：
+ * - 2Y0A21 VCC (紅線) -> ESP32 VIN / 5V (USB 供電腳)
+ * - 2Y0A21 GND (黑線) -> ESP32 GND
+ * - 2Y0A21 Vo  (黃/白) -> ESP32 GPIO 34 (ADC1 輸入腳)
  */
-#include <Arduino.h>
-#include <math.h>
-#if !defined(CONFIG_IDF_TARGET_ESP32)
-#error "Use a classic ESP32 board (UART0 GPIO3/GPIO1)."
-#endif
-constexpr int IR_PIN = 34;
-constexpr int LED_PIN = 5;
-bool waiting = false;
-bool latched = false;
-bool entryCandidate = false;
-bool clearCandidate = false;
-unsigned long entryAt = 0, clearAt = 0, sentAt = 0;
-unsigned long lastSample = 0, lastStatus = 0;
-unsigned long rxBytes = 0, twos = 0, cycles = 0;
 
-float distanceCm() {
-  uint32_t sum = 0;
-  for (int i = 0; i < 30; ++i) {
-    sum += analogRead(IR_PIN);
-    delayMicroseconds(400);
-  }
-  const float volts = (sum / 30.0f / 4095.0f) * 3.3f;
-  return volts < 0.35f ? 80.0f : fminf(80.0f, fmaxf(10.0f, 27.2f / volts));
-}
-void endWait() {
-  waiting = false;
-  digitalWrite(LED_PIN, LOW);
-  clearCandidate = false;
-  Serial.println("[TEST] Remove object >=32 cm for 500 ms to rearm");
-}
+// 定義類比輸入腳位（建議使用 ADC1 引腳：GPIO 32 ~ 39）
+const int IR_PIN = 34;
+
+// 儲存前一次發送的距離數值，避免頻繁刷屏
+float lastReportedDistance = -1.0;
+
+// 定義常數
+const int SAMPLE_COUNT = 30;         // 每輪採樣次數（平滑化濾波）
+const float LOG_THRESHOLD_CM = 1.0;  // 距離變化超過 1.0 cm 才發送 Log
+
 void setup() {
-  Serial.setRxBufferSize(1024);
-  Serial.begin(115200, SERIAL_8N1, 3, 1);
-  pinMode(LED_PIN, OUTPUT);
-  digitalWrite(LED_PIN, LOW);
+  // 1. 初始化序列埠
+  Serial.begin(115200);
+  delay(1000);
+
+  // 2. 配置 ESP32 ADC
+  // 設定 ADC 解析度為 12-bit (數值範圍 0 ~ 4095)
   analogReadResolution(12);
+
+  // 設定 GPIO 34 衰減度為 11dB (可量測範圍約 0 ~ 3.1V，剛好容納 2Y0A21 最高約 2.5V 輸出)
   analogSetPinAttenuation(IR_PIN, ADC_11db);
-  delay(500);
-  Serial.println("[TEST] Firmware: ir-numeric-link-v3");
-  Serial.println("[TEST] UART0 115200 8N1 RX=3 TX=1; run serial_numeric_test.py");
-  Serial.println("[TEST] IR entry sends ASCII 1 + LF; expects ASCII 2 (0x32)");
-  Serial.println("[TEST] No camera/JSON/motor/servo/ultrasonic control");
+
+  Serial.println("==================================================");
+  Serial.println("  ESP32 + Sharp 2Y0A21 IR Distance Sensor Ready   ");
+  Serial.println("==================================================");
 }
+
+// 函式：多次採樣取平均值，濾除 Sharp 感測器的瞬間脈衝雜訊
+float readAverageADC(int pin, int samples) {
+  uint32_t adcSum = 0;
+  for (int i = 0; i < samples; i++) {
+    adcSum += analogRead(pin);
+    delayMicroseconds(400); // 採樣間隔
+  }
+  return (float)adcSum / samples;
+}
+
+// 函式：將量測電壓轉換為公分 (cm)
+float voltageToDistance(float voltage) {
+  // 2Y0A21 在 80cm 時輸出約 0.4V；若電壓太低表示超出量程
+  if (voltage < 0.35) {
+    return 80.0;
+  }
+
+  // Sharp 2Y0A21 特性曲線擬合反比公式
+  // 距離 (cm) ≈ 27.2 / 电压
+  float dist = 27.2 / voltage;
+
+  // 限制在感測器有效規格區間 (10 ~ 80 cm)
+  if (dist > 80.0) dist = 80.0;
+  if (dist < 10.0) dist = 10.0;
+
+  return dist;
+}
+
 void loop() {
-  // Parse each byte directly; receiving '2' needs neither newline nor String.
-  size_t budget = 128;
-  while (Serial.available() > 0 && budget-- > 0) {
-    const int value = Serial.read();
-    if (value < 0) break;
-    ++rxBytes;
-    if (value == '2') {
-      ++twos;
-      Serial.printf("[RX_OK] Received ASCII 2 (0x32), count=%lu\n", twos);
-      if (waiting) {
-        Serial.printf("[PASS] Numeric round trip cycle=%lu elapsed_ms=%lu\n", cycles, millis() - sentAt);
-        endWait();
-      } else {
-        Serial.println("[PASS] Nano -> ESP32 receive path works (idle probe)");
-      }
-    } else if (value != '\r' && value != '\n') {
-      Serial.printf("[RX_OTHER] byte=0x%02X (expected 0x32)\n", value);
-    }
+  // 1. 取得濾波後的 ADC 讀數
+  float rawADC = readAverageADC(IR_PIN, SAMPLE_COUNT);
+
+  // 2. 將 12-bit ADC 轉換為電壓 (ESP32 參考電壓以 3.3V 為基準)
+  float voltage = (rawADC / 4095.0) * 3.3;
+
+  // 3. 轉換為實體距離 (cm)
+  float currentDistance = voltageToDistance(voltage);
+
+  // 4. 判斷變化幅度：超過門檻時才向 Jetson Nano 發送資料
+  if (abs(currentDistance - lastReportedDistance) >= LOG_THRESHOLD_CM) {
+    Serial.print("[LOG] ");
+    Serial.print(millis());
+    Serial.print(" ms - Distance: ");
+    Serial.print(currentDistance, 1);
+    Serial.print(" cm (Voltage: ");
+    Serial.print(voltage, 2);
+    Serial.println(" V)");
+
+    lastReportedDistance = currentDistance;
   }
-  const unsigned long now = millis();
-  if (waiting && now - sentAt >= 10000) {
-    Serial.println("[FAIL] No ASCII 2 received within 10 seconds");
-    endWait();
-  }
-  if (now - lastStatus >= 5000) {
-    lastStatus = now;
-    Serial.printf("[STATUS] rx_bytes=%lu received_2=%lu waiting=%s\n", rxBytes, twos, waiting ? "yes" : "no");
-  }
-  if (now - lastSample < 50) { delay(1); return; }
-  lastSample = now;
-  const float cm = distanceCm();
-  if (waiting) return;
-  if (latched) {
-    if (cm >= 32.0f) {
-      if (!clearCandidate) { clearCandidate = true; clearAt = now; }
-      else if (now - clearAt >= 500) {
-        latched = false;
-        clearCandidate = false;
-        entryCandidate = false;
-        Serial.println("[TEST] Rearmed");
-      }
-    } else clearCandidate = false;
-    return;
-  }
-  if (cm <= 25.0f) {
-    if (!entryCandidate) { entryCandidate = true; entryAt = now; }
-    else if (now - entryAt >= 150) {
-      latched = true;
-      waiting = true;
-      entryCandidate = false;
-      sentAt = millis();
-      ++cycles;
-      digitalWrite(LED_PIN, HIGH);
-      Serial.println("1");
-      Serial.printf("[TX] ASCII 1 sent; cycle=%lu; waiting for ASCII 2\n", cycles);
-    }
-  } else entryCandidate = false;
+
+  // Sharp 2Y0A21 更新週期約 38ms，設定 50ms 延遲可維持最佳採樣率
+  delay(50);
 }

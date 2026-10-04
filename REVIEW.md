@@ -172,7 +172,7 @@ Ubuntu worker **不等同於**網頁實時辨識，主要缺少：
 
 
 
-/var/python_project/yolo_test/ubuntu_esp32_camera/esp32_waste_sorter/esp32_waste_sorter.ino 烧录进ESP32, 之后回传给
+ubuntu_esp32_camera/esp32_waste_sorter/esp32_waste_sorter.ino 烧录进ESP32, 之后回传给
 /var/python_project/yolo_test/ubuntu_esp32_camera/esp32_dual_camera_capture.py
 RXTX 交互出现 error
 
@@ -207,4 +207,3 @@ donald@donald:/var/python_project/yolo_test/ubuntu_esp32_camera$ python esp32_du
 2026-10-04 20:33:21,622 INFO ubuntu-esp32-camera: Sent READY to ESP32
 
 请帮我检查， 是不是 因为 esp32_waste_sorter 中 IR distance sensor 回传的距离 不是纯数字， 导致python 无法识别
-请直接修改代码

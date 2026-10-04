@@ -385,18 +385,10 @@ def capture_trigger(model: YOLO, cameras: list[Path], trigger_id: str) -> dict[s
     trigger_dir = config.OUTPUT_DIR / trigger_id
     if config.SAVE_FILES:
         trigger_dir.mkdir(parents=True, exist_ok=True)
-    started = time.perf_counter()
     initial_frames = capture_initial_frames(cameras)
     recorder = MySQLRecorder(config)
-    session_id: str | None = None
-    try:
-        recorder.initialize()
-        session_id, _ = recorder.create_session()
-    except Exception:
-        # Database trouble must never stop the mechanical sorting cycle.
-        LOGGER.exception("Database unavailable; continuing without database recording")
-        recorder.enabled = False
-        session_id = trigger_id
+    recorder.initialize()
+    session_id, _ = recorder.create_session()
     results = [
         process_camera(
             model,
@@ -428,10 +420,7 @@ def capture_trigger(model: YOLO, cameras: list[Path], trigger_id: str) -> dict[s
         vote_share = winner["weight"] / total_weight
         views_supporting = len(winner["confidences"])
     else:
-        # A trigger with no usable detection is still routed to the generic
-        # "Other" bin so the ESP32 can complete the mechanical cycle.
-        winner_id, final_class, final_confidence, vote_share, views_supporting = 1, "Other", 0.0, 0.0, 0
-        LOGGER.warning("No object detected by any camera; defaulting classification to Other (class_id=1)")
+        winner_id, final_class, final_confidence, vote_share, views_supporting = None, None, 0.0, 0.0, 0
     summary = {
         "class": final_class,
         "class_id": winner_id,
@@ -441,14 +430,8 @@ def capture_trigger(model: YOLO, cameras: list[Path], trigger_id: str) -> dict[s
         "views_supporting": views_supporting,
         "votes": [{"class": item["class"], "class_id": class_id, "weight": round(item["weight"], 3)} for class_id, item in votes.items()],
     }
-    try:
-        recorder.flush()
-        if recorder.enabled and session_id:
-            recorder.complete(session_id, summary, started)
-    except Exception:
-        LOGGER.exception("Failed to persist recognition result to database")
-    finally:
-        recorder.close()
+    recorder.flush()
+    recorder.complete(session_id, summary, None) if recorder.enabled else None
     return {
         "trigger_id": trigger_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -463,8 +446,6 @@ def capture_trigger(model: YOLO, cameras: list[Path], trigger_id: str) -> dict[s
 def wait_for_trigger(port: serial.Serial) -> None:
     ready_interval = float(getattr(config, "SERIAL_READY_INTERVAL_SECONDS", 0.5))
     next_ready_at = 0.0
-    pending = bytearray()
-    trigger_tokens = {token.upper() for token in config.TRIGGER_TOKENS}
     while True:
         now = time.monotonic()
         if now >= next_ready_at:
@@ -473,24 +454,11 @@ def wait_for_trigger(port: serial.Serial) -> None:
             LOGGER.info("Sent READY to ESP32")
             next_ready_at = now + ready_interval
 
-        chunk = port.read_until(b"\n")
-        pending.extend(chunk)
-        if len(pending) > 8192:
-            LOGGER.warning("Discarding oversized serial input without a valid trigger")
-            pending.clear()
-        while b"\n" in pending:
-            raw_line, _, remainder = pending.partition(b"\n")
-            pending = bytearray(remainder)
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if line:
-                LOGGER.info("ESP32 -> %s", line)
-            if line.upper() == "PING":
-                port.write(b"PONG\nREADY\n")
-                port.flush()
-                LOGGER.info("Received UART PING; sent PONG/READY (ESP32 receipt not yet confirmed)")
-            elif line.upper() in trigger_tokens:
-                LOGGER.info("Received capture trigger: %s", line)
-                return
+        line = port.readline().decode("utf-8", errors="ignore").strip()
+        if line:
+            LOGGER.info("ESP32 -> %s", line)
+        if line.upper() in {token.upper() for token in config.TRIGGER_TOKENS}:
+            return
 
 
 def main() -> int:
@@ -527,28 +495,19 @@ def main() -> int:
         print(encoded, flush=True)
         return 0
 
-    # USB CDC can disappear briefly when the ESP32 resets or loses power.
-    # Reopen the port instead of terminating the camera worker permanently.
-    while True:
-        try:
-            serial_device = discover_serial_port()
-            with serial.Serial(serial_device, config.SERIAL_BAUDRATE, timeout=config.SERIAL_TIMEOUT_SECONDS) as port:
-                LOGGER.info("ESP32 serial ready: %s", serial_device)
-                while True:
-                    wait_for_trigger(port)
-                    port.write(b"BUSY\n")
-                    port.flush()
-                    trigger_id = datetime.now().strftime(config.TRIGGER_ID_FORMAT)
-                    LOGGER.info("Starting camera recognition: trigger=%s cameras=%s", trigger_id, cameras)
-                    payload = capture_trigger(model, cameras, trigger_id)
-                    encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
-                    print(encoded, flush=True)
-                    port.write(("DONE " + encoded + "\nREADY\n").encode("utf-8"))
-                    port.flush()
-                    LOGGER.info("Sent recognition result to ESP32: trigger=%s", trigger_id)
-        except serial.SerialException as exc:
-            LOGGER.error("ESP32 serial connection lost: %s; retrying in 2 seconds", exc)
-            time.sleep(2.0)
+    serial_device = discover_serial_port()
+    with serial.Serial(serial_device, config.SERIAL_BAUDRATE, timeout=config.SERIAL_TIMEOUT_SECONDS) as port:
+        LOGGER.info("ESP32 serial ready: %s", serial_device)
+        while True:
+            wait_for_trigger(port)
+            port.write(b"BUSY\n")
+            port.flush()
+            trigger_id = datetime.now().strftime(config.TRIGGER_ID_FORMAT)
+            payload = capture_trigger(model, cameras, trigger_id)
+            encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+            print(encoded, flush=True)
+            port.write(("DONE " + encoded + "\n").encode("utf-8"))
+            port.write(b"READY\n")
 
 
 if __name__ == "__main__":

@@ -3,9 +3,6 @@
 This folder is a self-contained deployment unit for an Ubuntu host connected
 to an ESP32 over USB serial and to one or two Logitech USB cameras.
 
-Four HC-SR04 sensors are currently tested locally in the ESP32 serial console.
-Python/database capacity integration is deferred. See [四路超声波串口测试](BIN_CAPACITY.md).
-
 ```text
 ubuntu_esp32_camera/
 ├── config.py                         # Edit parameters here
