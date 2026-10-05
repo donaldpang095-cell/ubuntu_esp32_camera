@@ -65,6 +65,11 @@ constexpr float PLASTIC_BIN_DEGREES = 270.0f;
 AccelStepper binMotor(AccelStepper::DRIVER, BIN_STEP_PIN, BIN_DIR_PIN);
 AccelStepper platformMotor(AccelStepper::DRIVER, PLATFORM_STEP_PIN, PLATFORM_DIR_PIN);
 HardwareSerial JetsonSerial(2);
+// false: Jetson /dev/ttyTHS1 wired to GPIO16/17. true: USB Serial.
+constexpr bool JETSON_USE_USB_SERIAL = false;
+Stream &jetsonLink() { return JETSON_USE_USB_SERIAL ? static_cast<Stream &>(Serial) : static_cast<Stream &>(JetsonSerial); }
+void flushJetsonLink() { if (JETSON_USE_USB_SERIAL) Serial.flush(); else JetsonSerial.flush(); }
+
 
 bool busy = false;
 bool lastIrState = false;
@@ -177,16 +182,18 @@ bool waitForUbuntuReady() {
   logInfo("Waiting for Ubuntu worker READY over UART");
   const unsigned long started = millis();
   String line;
+  jetsonLink().println("PING");
+  flushJetsonLink();
   while (millis() - started < UBUNTU_READY_TIMEOUT_MS) {
-    while (JetsonSerial.available()) {
-      char c = static_cast<char>(JetsonSerial.read());
+    while (jetsonLink().available()) {
+      char c = static_cast<char>(jetsonLink().read());
       if (c == '\r') continue;
       if (c == '\n') {
         line.trim();
         if (line.length() > 0) {
           Serial.print("[UART_RX] ");
           Serial.println(line);
-          if (line.indexOf("READY") >= 0) {
+          if ((line == "READY" || line == "PONG")) {
             logInfo("Ubuntu worker is READY");
             return true;
           }
@@ -202,7 +209,7 @@ bool waitForUbuntuReady() {
     line.trim();
     Serial.print("[UART_RX_PARTIAL] ");
     Serial.println(line);
-    if (line.indexOf("READY") >= 0) {
+    if ((line == "READY" || line == "PONG")) {
       logInfo("Ubuntu worker is READY");
       return true;
     }
@@ -212,15 +219,15 @@ bool waitForUbuntuReady() {
 }
 
 bool triggerRecognition(String &jsonLine) {
-  while (JetsonSerial.available()) JetsonSerial.read();
+  // Do not discard buffered protocol bytes before triggering.
   logInfo("Sending TRIGGER to Ubuntu worker over UART");
-  JetsonSerial.println("TRIGGER");
-  JetsonSerial.flush();
+  jetsonLink().println("TRIGGER");
+  flushJetsonLink();
   const unsigned long started = millis();
   String line;
   while (millis() - started < RECOGNITION_TIMEOUT_MS) {
-    while (JetsonSerial.available()) {
-      char c = static_cast<char>(JetsonSerial.read());
+    while (jetsonLink().available()) {
+      char c = static_cast<char>(jetsonLink().read());
       if (c == '\r') continue;
       if (c == '\n') {
         line.trim();
@@ -361,11 +368,15 @@ void setup() {
   if (BIN_HOME_PIN >= 0) pinMode(BIN_HOME_PIN, INPUT_PULLUP);
   if (PLATFORM_HOME_PIN >= 0) pinMode(PLATFORM_HOME_PIN, INPUT_PULLUP);
   Serial.begin(115200);
-  JetsonSerial.begin(JETSON_UART_BAUD, SERIAL_8N1, JETSON_UART_RX_PIN, JETSON_UART_TX_PIN);
+  if (!JETSON_USE_USB_SERIAL) {
+    JetsonSerial.setRxBufferSize(8192);
+    JetsonSerial.begin(JETSON_UART_BAUD, SERIAL_8N1, JETSON_UART_RX_PIN, JETSON_UART_TX_PIN);
+  }
   analogReadResolution(12);
   analogSetPinAttenuation(IR_SENSOR_PIN, ADC_11db);
   delay(500);
   logInfo("ESP32 booting");
+  logInfo(JETSON_USE_USB_SERIAL ? "Protocol channel: USB Serial" : "Protocol channel: UART2 RX16 TX17");
   Serial.print("[INFO] Jetson UART RX=");
   Serial.println(JETSON_UART_RX_PIN);
   Serial.print("[INFO] Jetson UART TX=");

@@ -446,6 +446,7 @@ def capture_trigger(model: YOLO, cameras: list[Path], trigger_id: str) -> dict[s
 def wait_for_trigger(port: serial.Serial) -> None:
     ready_interval = float(getattr(config, "SERIAL_READY_INTERVAL_SECONDS", 0.5))
     next_ready_at = 0.0
+    pending = bytearray()
     while True:
         now = time.monotonic()
         if now >= next_ready_at:
@@ -454,11 +455,23 @@ def wait_for_trigger(port: serial.Serial) -> None:
             LOGGER.info("Sent READY to ESP32")
             next_ready_at = now + ready_interval
 
-        line = port.readline().decode("utf-8", errors="ignore").strip()
-        if line:
-            LOGGER.info("ESP32 -> %s", line)
-        if line.upper() in {token.upper() for token in config.TRIGGER_TOKENS}:
-            return
+        chunk = port.read_until(b"\n")
+        pending.extend(chunk)
+        if len(pending) > 8192:
+            LOGGER.warning("Discarding oversized serial input without a valid trigger")
+            pending.clear()
+        while b"\n" in pending:
+            raw_line, _, remainder = pending.partition(b"\n")
+            pending = bytearray(remainder)
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if line:
+                LOGGER.info("ESP32 -> %s", line)
+            if line.upper() == "PING":
+                port.write(b"PONG\nREADY\n")
+                port.flush()
+                LOGGER.info("Answered PING with PONG/READY: bidirectional link confirmed on Python side")
+            elif line.upper() in {token.upper() for token in config.TRIGGER_TOKENS}:
+                return
 
 
 def main() -> int:
