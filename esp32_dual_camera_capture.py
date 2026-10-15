@@ -447,6 +447,7 @@ def wait_for_trigger(port: serial.Serial) -> None:
     ready_interval = float(getattr(config, "SERIAL_READY_INTERVAL_SECONDS", 0.5))
     next_ready_at = 0.0
     pending = bytearray()
+    trigger_tokens = {token.upper() for token in config.TRIGGER_TOKENS}
     while True:
         now = time.monotonic()
         if now >= next_ready_at:
@@ -469,8 +470,9 @@ def wait_for_trigger(port: serial.Serial) -> None:
             if line.upper() == "PING":
                 port.write(b"PONG\nREADY\n")
                 port.flush()
-                LOGGER.info("Answered PING with PONG/READY: bidirectional link confirmed on Python side")
-            elif line.upper() in {token.upper() for token in config.TRIGGER_TOKENS}:
+                LOGGER.info("Received UART PING; sent PONG/READY (ESP32 receipt not yet confirmed)")
+            elif line.upper() in trigger_tokens:
+                LOGGER.info("Received capture trigger: %s", line)
                 return
 
 
@@ -516,11 +518,13 @@ def main() -> int:
             port.write(b"BUSY\n")
             port.flush()
             trigger_id = datetime.now().strftime(config.TRIGGER_ID_FORMAT)
+            LOGGER.info("Starting camera recognition: trigger=%s cameras=%s", trigger_id, cameras)
             payload = capture_trigger(model, cameras, trigger_id)
             encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
             print(encoded, flush=True)
-            port.write(("DONE " + encoded + "\n").encode("utf-8"))
-            port.write(b"READY\n")
+            port.write(("DONE " + encoded + "\nREADY\n").encode("utf-8"))
+            port.flush()
+            LOGGER.info("Sent recognition result to ESP32: trigger=%s", trigger_id)
 
 
 if __name__ == "__main__":

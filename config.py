@@ -23,8 +23,8 @@ DB_PASSWORD = ""
 DB_NAME = "yolo_recognition"
 
 
-# Set explicitly for the Jetson Nano GPIO UART connected to ESP32.
-SERIAL_PORT = "/dev/ttyTHS1"
+# ESP32 USB serial device on Jetson.
+SERIAL_PORT = "/dev/ttyUSB0"
 SERIAL_BAUDRATE = 115200
 SERIAL_READY_INTERVAL_SECONDS = 0.5
 SERIAL_DISABLED = False

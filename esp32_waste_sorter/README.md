@@ -9,7 +9,7 @@ The ESP32 controls:
 
 1. Infrared object-entry detection.
 2. A step/dir motor for the rotating waste-bin carousel.
-3. A step/dir motor for the 90-degree bottom platform.
+3. An MG996R servo on GPIO18 for the 90-degree bottom platform.
 4. USB Serial communication with the Jetson Nano.
 
 The Jetson controls:
@@ -134,35 +134,111 @@ Class mapping is fixed:
 3 Plastic
 ```
 
-The ESP32 ignores a result with an invalid class ID and performs a fail-safe
-reset instead. It also times out if Jetson does not return `DONE`.
+Invalid classification results leave the platform closed and turn the inspection LED off.
+Motion or homing timeouts stop pulses and lock further cycles until restart.
+
+## Production mode (currently enabled)
+
+Firmware `waste-sorter-production-v1` sets `FIXED_CLASS_TEST_MODE = false`.
+On startup the platform closes and the carousel homes to GPIO33. After
+`ESP32_READY`, IR entry turns on the inspection LED and requests actual Ubuntu
+recognition over USB Serial. The returned class determines the carousel angle;
+the LED turns off before movement. The servo opens, holds for 2 seconds, closes,
+and the carousel reverses to the home sensor before `CYCLE_DONE`.
+
+Run `python esp32_dual_camera_capture.py` on Ubuntu. It must own the serial port;
+do not leave an Arduino serial monitor open on the same port. Ultrasonic
+measurements remain console logs only; capacity/database integration is deferred.
+
+## Temporary wiring test (disabled)
+
+`FIXED_CLASS_TEST_MODE = true` skips the inspection LED and Ubuntu handshake /
+recognition. IR entry (distance <= 25 cm) triggers fixed class `TEST_CLASS_ID = 2`
+(Paper, 180 degrees). No Python worker is needed; USB serial is still used for logs.
+There is no mechanical movement at boot in this mode. On the first IR trigger,
+the servo closes and the bin homes to establish zero, then the normal 180-degree
+rotation, servo opening, 2-second drop, servo closing and sensor homing runs.
+Subsequent cycles start from the home established by the preceding cycle.
+Remove the object until distance >= 32 cm is observed before triggering again.
+Set `FIXED_CLASS_TEST_MODE = false` and recompile/upload to restore recognition
+and startup homing. Test mode retains motion/homing timeouts and fault locking.
 
 ## Motion sequence
 
 ```text
 IR detects object
-  -> wait for Jetson READY
-  -> send TRIGGER
-  -> parse final_class_id
-  -> rotate bin carousel to configured class angle
-  -> rotate bottom platform 90 degrees
-  -> wait for the object to fall
-  -> return platform to home
-  -> return bin carousel to home
+  -> turn inspection LED on, wait for Jetson READY
+  -> send TRIGGER, receive DONE JSON, turn LED off
+  -> validate final_class_id
+  -> rotate carousel to 0/90/180/270 degrees for Metal/Other/Paper/Plastic
+  -> hold carousel position (TB6600 must remain enabled)
+  -> command MG996R to 90 degrees, allow 800 ms for travel
+  -> wait 2 seconds with platform open
+  -> command MG996R to 0 degrees, allow 800 ms for travel
+  -> reverse carousel until GPIO33 home input is LOW and stable for 20 ms
+  -> stop pulses, set position zero, emit CYCLE_DONE
 ```
 
-Home switches are strongly recommended. If a home pin is set to `-1`, the sketch
-uses software position zero and assumes the mechanism was manually aligned at
-startup. Test with no object and low motor speed before connecting the platform.
+In recognition mode, on startup the servo closes and the carousel homes before ESP32_READY is emitted.
+Homing uses a fixed 400 steps/s speed and a 30-second timeout; motion faults
+require a restart. The home sensor is required. Test empty before adding waste.
+The class positions assume 3200 pulses per carousel revolution, including any
+gearing; match BIN_STEPS_PER_REV to the driver DIP switches and mechanism.
+Servo angles, pulse endpoints and 800 ms travel allowance need physical calibration.
 
 ## Wiring notes
 
-- Use external motor drivers and a separate motor power supply.
-- Connect ESP32 GND to driver signal GND and sensor GND.
-- Do not power stepper motors from the ESP32 3.3 V pin.
-- Ensure the IR sensor output is 3.3 V safe. Use level shifting if needed.
-- Add physical end stops or home switches for both axes.
-- A USB cable must connect the ESP32 data port to a Jetson USB host port.
+| Connection | ESP32 GPIO / requirement |
+| --- | --- |
+| TB6600 PUL+ | GPIO25 |
+| TB6600 PUL- | Signal GND |
+| TB6600 DIR- | GPIO26, inverted in firmware |
+| TB6600 DIR+ | Compatible logic supply; see voltage note below |
+| Home sensor signal | GPIO33, INPUT_PULLUP, LOW means home |
+| MG996R signal | GPIO18 |
+| Inspection LED MOSFET | GPIO5, active HIGH |
+| Analog IR signal | GPIO34 |
 
-The exact GPIO and motor driver wiring depends on the ESP32 board and drivers;
-verify pin assignments before powering motors.
+- The specified PUL+ and DIR- wiring uses opposite signal polarities. Firmware
+  sets BIN_DIR_INVERTED=true. Use BIN_CLOCKWISE_POSITIVE to change physical travel direction.
+- TB6600 modules vary: verify input current and 3.3 V compatibility. Use a suitable
+  transistor/buffer interface for a module requiring 5 V; never expose an ESP32
+  GPIO to 5 V, including through DIR+ and the driver's optocoupler circuit.
+- TB6600 must remain enabled to provide holding torque. ENA is not controlled by
+  this sketch; configure the driver accordingly. Holding also continues at home.
+- Power MG996R from an external regulated 5–6 V supply sized for stall current,
+  and join its GND to ESP32 GND. Do not power the servo from ESP32 3.3 V.
+- Use separate appropriate motor power and a 3.3 V-safe home sensor output.
+  For a normally open dry contact, connect GPIO33 to GND when home is reached.
+- Connect the ESP32 data USB port to the Ubuntu/Jetson host.
+
+
+
+现在脚本做到 就是识别完物件得出结果后 关闭led 灯，
+接着， 需要控制 TB6600, 连接步进马达， 根据识别物件的结果 旋转指定角度，物件会有四种 种类， 详情在/var/python_project/yolo_test/ubuntu_esp32_camera/esp32_dual_camera_capture.py， 步进马达旋转完指定角度， hold 住， 接下来 发出信号给MG996R 舵机，旋转90度， 移开底部平台， 等待2s，然后复位， 步进马达复位， 步进马达持续复位直至收到homing sensor 的讯号， 停止工作
+*homing sensor 在ESP32 IO33
+*舵机 在ESP32 IO18
+*步进马达的TB6600
+方向 - 在 ESP32 3V3
+脉冲 + 在 ESP32 IO25
+PUL− 在 ESP32 3V3
+DIR+ 在 ESP32 IO26
+ENA+、ENA− 空
+TB6600 电源 VCC、GND 额外电源 12V 5A
+
+
+
+可不可以先跳过开灯调用ubuntu_esp32_camera/esp32_dual_camera_capture.py识别的过程, 直接给定结果为2, 先测试线路是否正常,IR distance sensor 侦测保留,他是一切开始信号, IR 检测到就开始调用 舵机, 步进
+
+
+舵机 和 步进马达 已经成功运作， 接下来要 需要加多四只 HC-SR04 超声波sensor，HC-SR04 超声波sensor 经过等电平转换模块连接ESP32, 用来检测 四个种类的垃圾桶 容量情况， 可以把信号传送给 ubuntu_esp32_camera/esp32_dual_camera_capture.py 然后在 esp32_dual_camera_capture.py 保存进数据库， 所以 
+第一只超声波sensor RX 直接连接 在ESP32 IO13， TX 经电平模块  在ESP32 IO14
+第二只超声波sensor RX 直接连接 在ESP32 IO27， TX 经电平模块  在ESP32 IO19
+第三只超声波sensor RX 直接连接 在ESP32 IO21， TX 经电平模块  在ESP32 IO22
+第四只超声波sensor RX 直接连接 在ESP32 IO23， TX 经电平模块 在ESP32 IO16
+
+
+
+
+
+
