@@ -1,7 +1,0 @@
-# Ubuntu ESP32 Logitech camera worker
-# Install inside a Python virtual environment on Ubuntu.
-ultralytics
-opencv-python-headless
-numpy
-pyserial
-mysql-connector-python
