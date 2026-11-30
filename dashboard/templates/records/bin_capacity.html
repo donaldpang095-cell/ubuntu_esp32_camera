@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% load custom_filters %}
+
+{% block title %}Bin Capacity - Waste Classification System{% endblock %}
+
+{% block content %}
+<div class="content">
+    <h2>Bin Capacity Monitor</h2>
+    
+    <div class="bin-grid">
+        {% for class_id in "0123" %}
+            {% with reading=latest_readings|dict_lookup:class_id %}
+            <div class="bin-card">
+                <h3>{{ reading.class_name }}</h3>
+                <div style="font-size: 14px; color: #666; margin-bottom: 10px;">
+                    Distance: <strong>{{ reading.distance_cm|floatformat:1 }}</strong> cm
+                </div>
+                <div class="progress-bar">
+                    {% if reading.fill_percent <= 5 %}
+                        <div class="progress-fill empty" style="width: {{ reading.fill_percent|default:0 }}%;">
+                            {{ reading.fill_percent|floatformat:0|default:"0" }}%
+                        </div>
+                    {% elif reading.fill_percent >= 90 %}
+                        <div class="progress-fill full" style="width: {{ reading.fill_percent }}%;">
+                            {{ reading.fill_percent|floatformat:0 }}%
+                        </div>
+                    {% else %}
+                        <div class="progress-fill" style="width: {{ reading.fill_percent }}%;">
+                            {{ reading.fill_percent|floatformat:0 }}%
+                        </div>
+                    {% endif %}
+                </div>
+                <div style="margin-top: 10px; font-size: 12px; color: #999;">
+                    <span class="status {% if reading.status == 'ok' %}ok{% else %}{{ reading.status }}{% endif %}">
+                        {{ reading.status }}
+                    </span>
+                    Updated {{ reading.recorded_at|date:"m-d H:i" }}
+                </div>
+            </div>
+            {% endwith %}
+        {% endfor %}
+    </div>
+</div>
+
+<div class="content">
+    <h2>Bin Calibration</h2>
+    
+    <table>
+        <thead>
+            <tr>
+                <th>Bin</th>
+                <th>Empty Distance (cm)</th>
+                <th>Full Distance (cm)</th>
+                <th>Last Updated</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for class_id in "0123" %}
+                {% with cal=calibrations|dict_lookup:class_id %}
+                <tr>
+                    <td>{{ cal.class_name }}</td>
+                    <td>{{ cal.empty_distance_cm|floatformat:1 }}</td>
+                    <td>{{ cal.full_distance_cm|floatformat:1 }}</td>
+                    <td>{{ cal.updated_at|date:"Y-m-d H:i" }}</td>
+                </tr>
+                {% endwith %}
+            {% endfor %}
+        </tbody>
+    </table>
+    
+    <p style="font-size: 12px; color: #666; margin-top: 10px;">
+        Note: Calibration parameters determine fill percentage calculations. Edit them in the <a href="/admin/">Admin panel</a>.
+    </p>
+</div>
+
+<div class="content">
+    <h2>State Event History</h2>
+    
+    <table>
+        <thead>
+            <tr>
+                <th>Bin</th>
+                <th>State</th>
+                <th>Started At</th>
+                <th>Ended At</th>
+                <th>Duration</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for event in state_events %}
+            <tr>
+                <td>{{ event.class_name }}</td>
+                <td>
+                    {% if event.state == 'empty' %}
+                        <span style="color: #27ae60;">● Empty</span>
+                    {% elif event.state == 'full' %}
+                        <span style="color: #f39c12;">● Full</span>
+                    {% elif event.state == 'error' %}
+                        <span style="color: #e74c3c;">● Error</span>
+                    {% else %}
+                        <span style="color: #3498db;">● Normal</span>
+                    {% endif %}
+                </td>
+                <td>{{ event.started_at|date:"m-d H:i:s" }}</td>
+                <td>
+                    {% if event.ended_at %}
+                        {{ event.ended_at|date:"m-d H:i:s" }}
+                    {% else %}
+                        <span style="color: #f39c12;">Ongoing</span>
+                    {% endif %}
+                </td>
+                <td>
+                    {% if event.ended_at %}
+                        {{ event|duration }}
+                    {% else %}
+                        -
+                    {% endif %}
+                </td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="5" style="text-align: center; color: #999;">No events yet</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}

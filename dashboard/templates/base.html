@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Waste Classification System{% endblock %}</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; background: #f5f5f5; color: #333; }
+        header { background: #2c3e50; color: white; padding: 20px 0; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        header h1 { font-size: 24px; margin: 0 0 10px 0; }
+        nav { margin-top: 10px; }
+        nav a { color: white; text-decoration: none; margin-right: 20px; display: inline-block; font-size: 14px; }
+        nav a:hover { color: #3498db; }
+        .container { max-width: 1200px; margin: 0 auto; padding: 0 20px; }
+        .content { background: white; margin: 20px 0; padding: 20px; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px; margin: 20px 0; }
+        .card { background: white; padding: 20px; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); border-left: 4px solid #3498db; }
+        .card h3 { font-size: 14px; color: #666; margin-bottom: 10px; }
+        .card .number { font-size: 32px; font-weight: bold; color: #2c3e50; }
+        .card.success { border-left-color: #27ae60; }
+        .card.warning { border-left-color: #f39c12; }
+        .card.danger { border-left-color: #e74c3c; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+        table th { background: #ecf0f1; padding: 12px; text-align: left; font-weight: 500; border-bottom: 2px solid #bdc3c7; }
+        table td { padding: 12px; border-bottom: 1px solid #ecf0f1; }
+        table tr:hover { background: #f9f9f9; }
+        .status { display: inline-block; padding: 4px 8px; border-radius: 3px; font-size: 12px; font-weight: 500; }
+        .status.ok { background: #d5f4e6; color: #27ae60; }
+        .status.error { background: #fadbd8; color: #c0392b; }
+        .status.timeout { background: #fef5e7; color: #f39c12; }
+        .btn { display: inline-block; padding: 8px 16px; background: #3498db; color: white; text-decoration: none; border-radius: 3px; border: none; cursor: pointer; font-size: 14px; }
+        .btn:hover { background: #2980b9; }
+        .btn.secondary { background: #95a5a6; }
+        .btn.secondary:hover { background: #7f8c8d; }
+        .pagination { text-align: center; margin: 20px 0; }
+        .pagination a, .pagination span { padding: 8px 12px; margin: 0 2px; }
+        .pagination a { background: #ecf0f1; text-decoration: none; border-radius: 3px; }
+        .pagination a:hover { background: #bdc3c7; }
+        .pagination .current { background: #3498db; color: white; }
+        .bin-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+        .bin-card { background: white; padding: 20px; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .bin-card h3 { margin-bottom: 15px; }
+        .progress-bar { background: #ecf0f1; height: 30px; border-radius: 3px; overflow: hidden; margin: 10px 0; }
+        .progress-fill { height: 100%; background: #3498db; display: flex; align-items: center; justify-content: center; color: white; font-size: 12px; font-weight: bold; }
+        .progress-fill.empty { background: #e74c3c; }
+        .progress-fill.full { background: #f39c12; }
+        @media (max-width: 768px) {
+            .bin-grid { grid-template-columns: repeat(2, 1fr); }
+            nav a { display: block; margin: 5px 0; }
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="container">
+            <h1>🗑️ Waste Classification System</h1>
+            <nav>
+                <a href="{% url 'records:dashboard' %}">📊 Dashboard</a>
+                <a href="{% url 'records:session_list' %}">📋 Records</a>
+                <a href="{% url 'records:bin_capacity' %}">📈 Bin Capacity</a>
+                <a href="/admin/">⚙️ Admin</a>
+            </nav>
+        </div>
+    </header>
+    
+    <div class="container">
+        {% block content %}{% endblock %}
+    </div>
+</body>
+</html>
