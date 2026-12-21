@@ -1,0 +1,1 @@
+with open('esp32_dual_camera_capture.py', 'r') as f:\n    content = f.read()\n\n# Replace escaped newlines with actual newlines\ncontent = content.replace('\\n', '\n')\n\nwith open('esp32_dual_camera_capture.py', 'w') as f:\n    f.write(content)\n\nprint("Fixed")

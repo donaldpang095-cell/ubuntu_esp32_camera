@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard - Waste Classification System{% endblock %}
+
+{% block content %}
+<div class="content">
+    <h2>Dashboard Overview</h2>
+    
+    <div class="grid">
+        <div class="card">
+            <h3>Total Sessions</h3>
+            <div class="number">{{ stats.total_sessions }}</div>
+        </div>
+        <div class="card">
+            <h3>Today</h3>
+            <div class="number">{{ stats.today_sessions }}</div>
+        </div>
+        <div class="card">
+            <h3>Yesterday</h3>
+            <div class="number">{{ stats.yesterday_sessions }}</div>
+        </div>
+        <div class="card success">
+            <h3>Completed</h3>
+            <div class="number">{{ stats.success_sessions }}</div>
+        </div>
+        <div class="card">
+            <h3>Avg Confidence</h3>
+            <div class="number">{{ stats.avg_confidence|floatformat:2 }}</div>
+        </div>
+    </div>
+</div>
+
+<div class="content">
+    <h2>Bin Capacity Status</h2>
+    <div class="bin-grid">
+        {% for bin in bin_status %}
+        <div class="bin-card">
+            <h3>{{ bin.class_name }}</h3>
+            <div>Distance: {{ bin.distance_cm|floatformat:1 }} cm</div>
+            <div class="progress-bar">
+                {% if bin.fill_percent <= 5 %}
+                    <div class="progress-fill empty" style="width: {{ bin.fill_percent|default:0 }}%;">
+                        {{ bin.fill_percent|floatformat:0|default:"0" }}%
+                    </div>
+                {% elif bin.fill_percent >= 90 %}
+                    <div class="progress-fill full" style="width: {{ bin.fill_percent }}%;">
+                        {{ bin.fill_percent|floatformat:0 }}%
+                    </div>
+                {% else %}
+                    <div class="progress-fill" style="width: {{ bin.fill_percent }}%;">
+                        {{ bin.fill_percent|floatformat:0 }}%
+                    </div>
+                {% endif %}
+            </div>
+            <span class="status {% if bin.status == 'ok' %}ok{% else %}{{ bin.status }}{% endif %}">
+                {{ bin.status }}
+            </span>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+
+<div class="content">
+    <h2>Recent Records</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>Session ID</th>
+                <th>Classification</th>
+                <th>Confidence</th>
+                <th>Status</th>
+                <th>Started At</th>
+                <th>Time (ms)</th>
+                <th>Action</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for session in recent_sessions %}
+            <tr>
+                <td><code>{{ session.id|truncatechars:20 }}</code></td>
+                <td>{{ session.final_class|default:"-" }}</td>
+                <td>{{ session.final_confidence|floatformat:3|default:"-" }}</td>
+                <td>
+                    <span class="status {% if session.status == 'completed' %}ok{% elif session.status == 'running' %}timeout{% else %}error{% endif %}">
+                        {{ session.get_status_display|default:session.status }}
+                    </span>
+                </td>
+                <td>{{ session.started_at|date:"Y-m-d H:i:s" }}</td>
+                <td>{{ session.processing_ms|floatformat:0|default:"-" }}</td>
+                <td><a href="{% url 'records:session_detail' session.id %}" class="btn">Details</a></td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="7" style="text-align: center; color: #999;">No data yet</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    <a href="{% url 'records:session_list' %}" class="btn">View All</a>
+</div>
+{% endblock %}

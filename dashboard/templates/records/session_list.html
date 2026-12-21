@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+
+{% block title %}Records - Waste Classification System{% endblock %}
+
+{% block content %}
+<div class="content">
+    <h2>Recognition Records</h2>
+    
+    <div style="margin-bottom: 20px;">
+        <form method="get" style="display: flex; gap: 10px;">
+            <select name="status" style="padding: 8px; border: 1px solid #bdc3c7; border-radius: 3px;">
+                <option value="">All Status</option>
+                <option value="completed" {% if request.GET.status == 'completed' %}selected{% endif %}>Completed</option>
+                <option value="running" {% if request.GET.status == 'running' %}selected{% endif %}>Running</option>
+                <option value="error" {% if request.GET.status == 'error' %}selected{% endif %}>Error</option>
+            </select>
+            
+            <select name="class" style="padding: 8px; border: 1px solid #bdc3c7; border-radius: 3px;">
+                <option value="">All Classes</option>
+                <option value="Metal" {% if request.GET.class == 'Metal' %}selected{% endif %}>Metal</option>
+                <option value="Other" {% if request.GET.class == 'Other' %}selected{% endif %}>Other</option>
+                <option value="Paper" {% if request.GET.class == 'Paper' %}selected{% endif %}>Paper</option>
+                <option value="Plastic" {% if request.GET.class == 'Plastic' %}selected{% endif %}>Plastic</option>
+            </select>
+            
+            <button type="submit" class="btn">Filter</button>
+        </form>
+    </div>
+    
+    <table>
+        <thead>
+            <tr>
+                <th>Session ID</th>
+                <th>Classification</th>
+                <th>Confidence</th>
+                <th>Status</th>
+                <th>Started At</th>
+                <th>Completed At</th>
+                <th>Time (ms)</th>
+                <th>Images</th>
+                <th>Action</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for session in sessions %}
+            <tr>
+                <td><code style="font-size: 12px;">{{ session.id|truncatechars:15 }}</code></td>
+                <td>{{ session.final_class|default:"-" }}</td>
+                <td>{{ session.final_confidence|floatformat:3|default:"-" }}</td>
+                <td>
+                    <span class="status {% if session.status == 'completed' %}ok{% elif session.status == 'running' %}timeout{% else %}error{% endif %}">
+                        {{ session.status }}
+                    </span>
+                </td>
+                <td>{{ session.started_at|date:"m-d H:i:s" }}</td>
+                <td>{{ session.completed_at|date:"m-d H:i:s"|default:"-" }}</td>
+                <td>{{ session.processing_ms|floatformat:0|default:"-" }}</td>
+                <td>{{ session.image_count }}</td>
+                <td><a href="{% url 'records:session_detail' session.id %}" class="btn">Details</a></td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="9" style="text-align: center; color: #999;">No data yet</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    
+    {% if has_prev or has_next %}
+    <div class="pagination">
+        {% if has_prev %}
+            <a href="?page={{ page|add:-1 }}{% if request.GET.status %}&status={{ request.GET.status }}{% endif %}{% if request.GET.class %}&class={{ request.GET.class }}{% endif %}">Previous</a>
+        {% endif %}
+        <span class="current">Page {{ page }} of {{ total }}</span>
+        {% if has_next %}
+            <a href="?page={{ page|add:1 }}{% if request.GET.status %}&status={{ request.GET.status }}{% endif %}{% if request.GET.class %}&class={{ request.GET.class }}{% endif %}">Next</a>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
