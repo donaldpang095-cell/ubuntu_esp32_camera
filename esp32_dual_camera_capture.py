@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -151,18 +151,56 @@ def discover_serial_port() -> str:
     raise RuntimeError(f"Multiple serial ports found: {candidates}; set SERIAL_PORT in config.py")
 
 
+_MODEL_CACHE: dict[str, str] = {}
+
+
+def camera_model(device: Path) -> str:
+    key = str(device)
+    if key not in _MODEL_CACHE:
+        _MODEL_CACHE[key] = udev_properties(device).get("ID_MODEL", "")
+    return _MODEL_CACHE[key]
+
+
+def fixed_focus_for(device: Path) -> int | None:
+    """Manual focus value for this camera model, or None to keep autofocus."""
+    table = getattr(config, "CAMERA_FIXED_FOCUS", {}) or {}
+    model = camera_model(device)
+    for name, value in table.items():
+        if name.lower() in model.lower():
+            return int(value)
+    return None
+
+
 def enable_camera_autofocus(device: Path) -> None:
-    """Force enable autofocus using v4l2-ctl."""
+    """Best-effort autofocus enable through v4l2-ctl (optional tool)."""
     if not shutil.which("v4l2-ctl"):
         return
-
-    # Set focus mode to auto
+    subprocess.run(["v4l2-ctl", "--device", str(device), "--set-ctrl", "focus_automatic_continuous=1"], capture_output=True, check=False)
     subprocess.run(["v4l2-ctl", "--device", str(device), "--set-ctrl", "focus_auto=1"], capture_output=True, check=False)
-    # Enable continuous autofocus if available
-    subprocess.run(["v4l2-ctl", "--device", str(device), "--set-ctrl", "focus_auto_continuous=1"], capture_output=True, check=False)
-    # Reset focus distance
-    subprocess.run(["v4l2-ctl", "--device", str(device), "--set-ctrl", "focus_distance=0"], capture_output=True, check=False)
-    LOGGER.info("Autofocus enabled for %s", device)
+
+
+def apply_focus(camera: cv2.VideoCapture, device: Path) -> int | None:
+    """Apply fixed focus (autofocus off) or autofocus; returns the fixed value if used."""
+    fixed = fixed_focus_for(device)
+    if fixed is None:
+        camera.set(cv2.CAP_PROP_AUTOFOCUS, 1)
+        enable_camera_autofocus(device)
+        return None
+    camera.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+    camera.set(cv2.CAP_PROP_FOCUS, fixed)
+    actual = camera.get(cv2.CAP_PROP_FOCUS)
+    if abs(actual - fixed) > 1:
+        # some drivers need the value set again after autofocus is released
+        time.sleep(0.2)
+        camera.set(cv2.CAP_PROP_FOCUS, fixed)
+        actual = camera.get(cv2.CAP_PROP_FOCUS)
+    LOGGER.info("%s (%s): fixed focus=%s (readback %.0f)", device, camera_model(device), fixed, actual)
+    return fixed
+
+
+def sharpness(frame: np.ndarray) -> float:
+    """Variance of the Laplacian: higher means sharper."""
+    return float(cv2.Laplacian(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
 
 
 def open_camera(device: Path) -> cv2.VideoCapture:
@@ -173,30 +211,45 @@ def open_camera(device: Path) -> cv2.VideoCapture:
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_WIDTH)
     camera.set(cv2.CAP_PROP_FRAME_HEIGHT, config.CAMERA_HEIGHT)
     camera.set(cv2.CAP_PROP_BUFFERSIZE, config.CAMERA_BUFFER_SIZE)
-    camera.set(cv2.CAP_PROP_AUTOFOCUS, 1)
-
-    # Force autofocus on startup
-    enable_camera_autofocus(device)
-
+    apply_focus(camera, device)
     for _ in range(config.CAMERA_WARMUP_FRAMES):
         camera.read()
     return camera
 
 
 def read_frame(camera: cv2.VideoCapture, device: Path) -> np.ndarray:
-    # Trigger autofocus via OpenCV
-    camera.set(cv2.CAP_PROP_AUTOFOCUS, 1)
+    """Capture the sharpest of several frames, retrying while the image is blurry."""
+    fixed = apply_focus(camera, device)
+    settle = float(getattr(config, "FOCUS_SETTLE_FIXED_SECONDS", 0.8) if fixed is not None else getattr(config, "FOCUS_SETTLE_AUTO_SECONDS", 3.0))
+    time.sleep(settle)
+    for _ in range(int(getattr(config, "FOCUS_FLUSH_FRAMES", 3))):  # drop stale buffered frames
+        camera.read()
 
-    # Force autofocus via v4l2-ctl
-    enable_camera_autofocus(device)
-
-    # Wait for focus to lock
-    time.sleep(1.5)
-
-    ok, frame = camera.read()
-    if not ok or frame is None:
+    burst = max(1, int(getattr(config, "FOCUS_BURST_FRAMES", 5)))
+    attempts = max(1, int(getattr(config, "FOCUS_MAX_ATTEMPTS", 3)))
+    min_sharp = float(getattr(config, "FOCUS_MIN_SHARPNESS", 25.0))
+    best: np.ndarray | None = None
+    best_score = -1.0
+    for attempt in range(1, attempts + 1):
+        for _ in range(burst):
+            ok, frame = camera.read()
+            if not ok or frame is None:
+                continue
+            score = sharpness(frame)
+            if score > best_score:
+                best, best_score = frame, score
+        if best is not None and best_score >= min_sharp:
+            break
+        LOGGER.info("%s: sharpness %.1f < %.1f (attempt %d/%d), refocusing", device, best_score, min_sharp, attempt, attempts)
+        if fixed is None:
+            camera.set(cv2.CAP_PROP_AUTOFOCUS, 0)  # toggle to restart the autofocus search
+            time.sleep(0.2)
+            camera.set(cv2.CAP_PROP_AUTOFOCUS, 1)
+        time.sleep(float(getattr(config, "FOCUS_RETRY_WAIT_SECONDS", 1.5)))
+    if best is None:
         raise RuntimeError(f"Failed to read frame from {device}")
-    return frame
+    LOGGER.info("%s: frame sharpness %.1f (%s)", device, best_score, f"fixed focus {fixed}" if fixed is not None else "autofocus")
+    return best
 
 
 def capture_initial_frames(cameras: list[Path]) -> dict[str, np.ndarray]:
@@ -220,6 +273,118 @@ def capture_initial_frames(cameras: list[Path]) -> dict[str, np.ndarray]:
 
 def detect_all(model: YOLO, image: np.ndarray) -> list[Detection]:
     return predict_fused(model, image, config)
+
+
+OTHER_CLASS_ID = 1
+
+
+def _directional_variants(source: np.ndarray) -> list[tuple[str, np.ndarray]]:
+    """Orientation/lighting variants used only by the second-pass Other check."""
+    names = list(getattr(config, "DIRECTIONAL_OTHER_VARIANTS", ("rotate90", "rotate180", "rotate270", "gamma_dark", "highlight_compress")))
+    variants: list[tuple[str, np.ndarray]] = []
+    for name in names:
+        if name == "rotate90":
+            image = cv2.rotate(source, cv2.ROTATE_90_CLOCKWISE)
+        elif name == "rotate180":
+            image = cv2.rotate(source, cv2.ROTATE_180)
+        elif name == "rotate270":
+            image = cv2.rotate(source, cv2.ROTATE_90_COUNTERCLOCKWISE)
+        elif name == "gamma_dark":
+            lookup = np.clip(np.round((np.arange(256) / 255.0) ** 1.35 * 255), 0, 255).astype(np.uint8)
+            image = cv2.LUT(source, lookup)
+        elif name == "highlight_compress":
+            image = np.clip(source.astype(np.float32) * 0.80, 0, 255).astype(np.uint8)
+        elif name == "clahe_mild":
+            lab = cv2.cvtColor(source, cv2.COLOR_BGR2LAB)
+            l, a, b = cv2.split(lab)
+            l = cv2.createCLAHE(clipLimit=1.3, tileGridSize=(8, 8)).apply(l)
+            image = cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
+        else:
+            continue
+        variants.append((name, image))
+    return variants
+
+
+def _unrotate_box(name: str, box: list[float], width: int, height: int) -> list[float]:
+    """Map a box predicted on a rotated variant back to the unrotated image."""
+    x1, y1, x2, y2 = box
+    if name == "rotate90":      # variant point (x', y') = (H - y, x)
+        points = [(y1, height - x1), (y2, height - x2)]
+    elif name == "rotate180":
+        points = [(width - x1, height - y1), (width - x2, height - y2)]
+    elif name == "rotate270":   # variant point (x', y') = (y, W - x)
+        points = [(width - y1, x1), (width - y2, x2)]
+    else:
+        return [x1, y1, x2, y2]
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def directional_other_pass(model: YOLO, image: np.ndarray, detections: list[Detection]) -> list[Detection]:
+    """Second, Other-oriented pass after the normal TTA detection.
+
+    It never removes the normal result unless several independent directional
+    variants agree on Other for the same object (same position as the normal box).
+    The normal result is kept in the variants tag for traceability.
+    """
+    if not getattr(config, "DIRECTIONAL_OTHER_ENABLED", False) or len(detections) != 1:
+        return detections
+    primary = detections[0]
+    if primary.class_id == OTHER_CLASS_ID:
+        return detections
+
+    height, width = image.shape[:2]
+    scale = min(1.0, config.FRAME_WIDTH / width)
+    source = cv2.resize(image, (round(width * scale), round(height * scale))) if scale < 1 else image
+    variants = _directional_variants(source)
+    if not variants:
+        return detections
+    min_conf = float(getattr(config, "DIRECTIONAL_OTHER_MIN_CONFIDENCE", 0.30))
+    min_support = int(getattr(config, "DIRECTIONAL_OTHER_MIN_SUPPORT", 2))
+    min_iou = float(getattr(config, "DIRECTIONAL_OTHER_MIN_IOU", 0.50))
+    try:
+        results = model.predict(
+            source=[item[1] for item in variants],
+            conf=float(getattr(config, "DIRECTIONAL_OTHER_PREDICT_CONFIDENCE", 0.10)),
+            imgsz=config.IMAGE_SIZE, device=config.DEVICE, verbose=False,
+        )
+    except Exception:
+        LOGGER.exception("Directional Other pass failed; keeping normal result")
+        return detections
+
+    source_height, source_width = source.shape[:2]
+    supporters: list[tuple[str, float, list[int]]] = []
+    for (name, _), result in zip(variants, results):
+        best: tuple[float, list[int]] | None = None
+        for box in result.boxes:
+            if int(box.cls[0]) != OTHER_CLASS_ID or float(box.conf[0]) < min_conf:
+                continue
+            mapped = _unrotate_box(name, box.xyxy[0].tolist(), source_width, source_height)
+            mapped = [max(0, min(round(v / scale), limit)) for v, limit in zip(mapped, (width, height, width, height))]
+            if box_iou(mapped, primary.bbox) < min_iou:
+                continue
+            confidence = float(box.conf[0])
+            if best is None or confidence > best[0]:
+                best = (confidence, mapped)
+        if best:
+            supporters.append((name, best[0], best[1]))
+
+    if len(supporters) < min_support:
+        LOGGER.info("Directional Other pass: %d/%d variants support Other (need %d); keeping %s %.3f",
+                    len(supporters), len(variants), min_support, primary.class_name, primary.confidence)
+        return detections
+
+    confidence = float(np.mean([item[1] for item in supporters]))
+    boxes = np.array([item[2] for item in supporters], dtype=float)
+    bbox = boxes.mean(axis=0).round().astype(int).tolist()
+    LOGGER.warning("Directional Other pass overrides %s %.3f -> Other %.3f (%d/%d variants: %s)",
+                   primary.class_name, primary.confidence, confidence, len(supporters), len(variants),
+                   ",".join(item[0] for item in supporters))
+    return [replace(
+        primary, class_id=OTHER_CLASS_ID, class_name="Other", confidence=confidence, bbox=bbox,
+        support=len(supporters), tested_variants=len(variants), support_ratio=len(supporters) / len(variants),
+        variants=[f"directional_other:{item[0]}" for item in supporters] + [f"overrode:{primary.class_name}:{primary.confidence:.4f}"],
+    )]
 
 
 def detect_best(model: YOLO, image: np.ndarray) -> Detection | None:
@@ -327,24 +492,77 @@ def center_crop(image: np.ndarray, ratio: float) -> tuple[np.ndarray, tuple[int,
     return image[top:top + crop_h, left:left + crop_w].copy(), (left, top, left + crop_w, top + crop_h)
 
 
+def rect_crop(image: np.ndarray, left_ratio: float, top_ratio: float, width_ratio: float, height_ratio: float) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """Crop a ratio-defined rectangle, clamped inside the frame."""
+    height, width = image.shape[:2]
+    left = max(0, min(width - 1, int(round(width * left_ratio))))
+    top = max(0, min(height - 1, int(round(height * top_ratio))))
+    crop_w = max(1, int(round(width * width_ratio)))
+    crop_h = max(1, int(round(height * height_ratio)))
+    right = min(width, left + crop_w)
+    bottom = min(height, top + crop_h)
+    return image[top:bottom, left:right].copy(), (left, top, right, bottom)
+
+
+def expand_rect(origin: tuple[int, int, int, int], image_shape: tuple[int, int, int], expand_ratio: float) -> tuple[int, int, int, int]:
+    """Expand a crop rectangle towards full frame by a percentage of frame size."""
+    left, top, right, bottom = origin
+    height, width = image_shape[:2]
+    pad_x = int(round(width * expand_ratio))
+    pad_y = int(round(height * expand_ratio))
+    return (
+        max(0, left - pad_x),
+        max(0, top - pad_y),
+        min(width, right + pad_x),
+        min(height, bottom + pad_y),
+    )
+
+
 def detect_with_precrop(model: YOLO, image: np.ndarray, camera_name: str) -> list[Detection]:
     """Detect in the centre first; only widen the window when nothing is found.
 
     Removes grey side bands / the neighbouring lens from the first attempt.
     Detections are returned in full-frame coordinates.
     """
-    ratio = float(config.CAMERA2_INITIAL_CROP_RATIO)
-    max_ratio = float(config.CAMERA2_CROP_MAX_RATIO)
-    while True:
-        crop, origin = center_crop(image, ratio)
-        detections = detect_all(model, crop)
-        if detections:
-            LOGGER.info("%s: precrop ratio=%.2f found %d object(s)", camera_name, ratio, len(detections))
-            return [map_crop_detection(item, origin) for item in detections]
-        if ratio >= max_ratio:
-            return []
-        LOGGER.info("%s: precrop ratio=%.2f found nothing, widening", camera_name, ratio)
-        ratio = min(max_ratio, ratio + float(config.CAMERA2_CROP_EXPAND_RATIO))
+    is_camera1 = camera_name.endswith("_1") or camera_name == "camera_1"
+    prefix = "CAMERA1" if is_camera1 else "CAMERA2"
+    expand = float(getattr(config, f"{prefix}_CROP_EXPAND_RATIO", config.CAMERA2_CROP_EXPAND_RATIO))
+
+    if not is_camera1 and hasattr(config, "CAMERA2_CROP_LEFT_RATIO"):
+        origin = None
+        crop, origin = rect_crop(
+            image,
+            float(getattr(config, "CAMERA2_CROP_LEFT_RATIO", 0.30)),
+            float(getattr(config, "CAMERA2_CROP_TOP_RATIO", 0.12)),
+            float(getattr(config, "CAMERA2_CROP_WIDTH_RATIO", 0.46)),
+            float(getattr(config, "CAMERA2_CROP_HEIGHT_RATIO", 0.76)),
+        )
+        while True:
+            detections = detect_all(model, crop)
+            if detections:
+                LOGGER.info("%s: precrop rect=%s found %d object(s)", camera_name, origin, len(detections))
+                return [map_crop_detection(item, origin) for item in detections]
+            if origin == (0, 0, image.shape[1], image.shape[0]):
+                return []
+            LOGGER.info("%s: precrop rect=%s found nothing, widening", camera_name, origin)
+            origin = expand_rect(origin, image.shape, expand)
+            left, top, right, bottom = origin
+            crop = image[top:bottom, left:right].copy()
+    else:
+        default_initial = getattr(config, "CAMERA1_INITIAL_CROP_RATIO", 0.5)
+        default_max = getattr(config, "CAMERA1_CROP_MAX_RATIO", 1.0)
+        ratio = float(getattr(config, f"{prefix}_INITIAL_CROP_RATIO", default_initial))
+        max_ratio = float(getattr(config, f"{prefix}_CROP_MAX_RATIO", default_max))
+        while True:
+            crop, origin = center_crop(image, ratio)
+            detections = detect_all(model, crop)
+            if detections:
+                LOGGER.info("%s: precrop ratio=%.2f found %d object(s)", camera_name, ratio, len(detections))
+                return [map_crop_detection(item, origin) for item in detections]
+            if ratio >= max_ratio - 1e-6:  # tolerance: avoid float drift causing an extra pass
+                return []
+            LOGGER.info("%s: precrop ratio=%.2f found nothing, widening", camera_name, ratio)
+            ratio = min(max_ratio, round(ratio + expand, 4))
 
 
 def save_image(path: Path, image: np.ndarray) -> str:
@@ -408,7 +626,7 @@ def process_camera(
                 files.append(save_image(full_path, annotate(frame_for_iteration, detection, "full")))
 
             crop, origin = crop_detection(frame_for_iteration, target_detection)
-            crop_detections = detect_all(model, crop)
+            crop_detections = directional_other_pass(model, crop, detect_all(model, crop))
             crop_result = max(crop_detections, key=lambda item: item.confidence) if crop_detections else None
             if recorder:
                 ok, encoded = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, config.JPEG_QUALITY])
@@ -471,7 +689,9 @@ def capture_trigger(model: YOLO, cameras: list[Path], trigger_id: str) -> dict[s
             initial_frame=initial_frames[str(device)],
             recorder=recorder,
             session_id=session_id,
-            enable_precrop=bool(getattr(config, "CAMERA2_PRECROP_ENABLED", False)) and index == 1,
+            enable_precrop=bool(
+                getattr(config, f"CAMERA{index + 1}_PRECROP_ENABLED", False)
+            ),
         )
         for index, device in enumerate(cameras)
     ]
@@ -483,6 +703,9 @@ def capture_trigger(model: YOLO, cameras: list[Path], trigger_id: str) -> dict[s
         class_id = int(detection["class_id"])
         support_ratio = float(detection.get("support_ratio", 1.0))
         weight = float(detection.get("confidence", 0.0)) * (0.5 + 0.5 * support_ratio)
+        if class_id == OTHER_CLASS_ID:
+            # Other is the safe fallback bin (glass, mixed waste): favour it in close votes.
+            weight *= float(getattr(config, "OTHER_VOTE_BONUS", 1.0))
         bucket = votes.setdefault(class_id, {"class": detection["class"], "weight": 0.0, "confidences": []})
         bucket["weight"] += weight
         bucket["confidences"].append(float(detection.get("confidence", 0.0)))

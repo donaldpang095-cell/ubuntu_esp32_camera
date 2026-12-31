@@ -104,12 +104,43 @@ BIN_FULL_EXIT_PERCENT = 85.0   # fill <  this  -> no longer full (hysteresis)
 BIN_STATE_CONFIRM_COUNT = 3    # consecutive readings required to change state
 BIN_RECORD_INTERVAL_SECONDS = 30  # history sampling period (state events are always exact)
 
-# Camera-2 预裁剪配置：自动移除灰色边框和镜头干扰
-# 初始裁剪比例 (0.0-1.0)：只使用中间百分比的图片进行识别
+# Camera-1 预裁剪配置：先识别中间黑色区域，避免四周泡沫/灰色边框干扰
+CAMERA1_PRECROP_ENABLED = True
+CAMERA1_INITIAL_CROP_RATIO = 0.50  # 起始：中间50%的图片
+CAMERA1_CROP_EXPAND_RATIO = 0.25   # 每次失败时扩展25%：0.50 → 0.75 → 1.00，共3次
+CAMERA1_CROP_MAX_RATIO = 1.0       # 最大裁剪范围：整个图片
+
+# Camera-2 预裁剪配置：先贴近中间黑色工作区，再逐步扩大
 CAMERA2_PRECROP_ENABLED = True
-CAMERA2_INITIAL_CROP_RATIO = 0.40  # 起始：中间40%的图片
-CAMERA2_CROP_EXPAND_RATIO = 0.10   # 每次失败时扩展10%
+CAMERA2_CROP_LEFT_RATIO = 0.30     # 初始从宽度30%开始
+CAMERA2_CROP_TOP_RATIO = 0.12      # 初始从高度12%开始，略避开上边泡沫反光
+CAMERA2_CROP_WIDTH_RATIO = 0.46    # 初始覆盖中间黑区主体
+CAMERA2_CROP_HEIGHT_RATIO = 0.76   # 初始保留主要工作区高度
+CAMERA2_CROP_EXPAND_RATIO = 0.18   # 每轮向四周扩18%，约3轮到全图
 CAMERA2_CROP_MAX_RATIO = 1.0       # 最大裁剪范围：整个图片
 
 # ESP32 固件配置 (必须与固件中的值一致)
 RECOGNITION_TIMEOUT_MS = 300000  # 300 秒超时后默认投入 Other
+
+# 二次定向增强（在原有 TTA 之后）：对裁剪后的单个非 Other 目标，用旋转/压暗等变体再测一次。
+# 只有至少 MIN_SUPPORT 个变体在同一物体位置给出 Other 才改判为 Other；否则保留原结果。
+DIRECTIONAL_OTHER_ENABLED = True
+DIRECTIONAL_OTHER_VARIANTS = ("rotate90", "rotate180", "rotate270", "gamma_dark", "highlight_compress")
+DIRECTIONAL_OTHER_PREDICT_CONFIDENCE = 0.10  # 预测候选下限
+DIRECTIONAL_OTHER_MIN_CONFIDENCE = 0.30      # 单个变体判 Other 的最低分
+DIRECTIONAL_OTHER_MIN_SUPPORT = 2            # 至少几个变体支持
+DIRECTIONAL_OTHER_MIN_IOU = 0.50             # 与原检测框的位置重合度
+
+# 双摄像头投票时 Other 的权重倍数（>1 表示分数接近时倾向 Other；1.0 为不偏向）。
+OTHER_VOTE_BONUS = 1.25
+
+# 对焦：型号包含下列名称的摄像头使用固定手动对焦（关闭自动对焦）；未列出的保持自动对焦。
+# 取值 0-255，实测 C930e 在约 30 附近最清晰；请在真实投料位置微调（建议 ±5）。
+CAMERA_FIXED_FOCUS = {"C930e": 30}
+FOCUS_SETTLE_FIXED_SECONDS = 0.8   # 固定对焦：设置后等待镜头到位
+FOCUS_SETTLE_AUTO_SECONDS = 3.0    # 自动对焦：等待对焦锁定（原为 1.5 秒）
+FOCUS_FLUSH_FRAMES = 3             # 丢弃的旧缓冲帧
+FOCUS_BURST_FRAMES = 5             # 连拍帧数，取最清晰的一帧
+FOCUS_MAX_ATTEMPTS = 3             # 清晰度不足时最多重拍轮数
+FOCUS_MIN_SHARPNESS = 25.0         # 拉普拉斯方差下限（C930e 失焦约 5，对焦后约 40-80）
+FOCUS_RETRY_WAIT_SECONDS = 1.5
